@@ -63,6 +63,74 @@ namespace Hankeln.Commandline.Runner.Test
     }
 
     [Fact]
+    public async Task Should_Deliver_All_Output_Printed_Right_Before_Exit()
+    {
+      if (Unsupported) return;
+
+      const int lines = 10000;
+      for (var run = 0; run < 25; run++)
+      {
+        var logger = new StringBuilderCommandlineLogging();
+        var result = await CommandlineFactory.Create("sh")
+                                             .AddArguments("-c", $"seq 1 {lines}; seq 1 {lines} >&2")
+                                             .WithLogger(logger)
+                                             .WithTimeout(TimeSpan.FromSeconds(30))
+                                             .Build()
+                                             .RunAsync();
+
+        Assert.True(result.Success, $"run {run}: {result.State} {result.ExitCode}");
+        AssertAllLines(logger.StdOutBuilder.ToString(), lines, $"run {run} stdout");
+        AssertAllLines(logger.ErrOutBuilder.ToString(), lines, $"run {run} stderr");
+      }
+    }
+
+    [Fact]
+    public async Task Should_Deliver_All_Output_When_Not_Waiting()
+    {
+      if (Unsupported) return;
+
+      const int lines = 10000;
+      var logger = new StringBuilderCommandlineLogging();
+      var result = await CommandlineFactory.Create("seq")
+                                           .AddArguments("1", lines.ToString())
+                                           .WithLogger(logger)
+                                           .Build(o => o.WaitForExit = false)
+                                           .RunAsync();
+
+      var deadline = DateTime.UtcNow.AddSeconds(10);
+      while (result.State == CommandlineState.Running && DateTime.UtcNow < deadline)
+        await Task.Delay(20);
+
+      Assert.Equal(CommandlineState.Finished, result.State);
+      AssertAllLines(logger.StdOutBuilder.ToString(), lines, "stdout");
+    }
+
+    [Fact]
+    public async Task Should_Respect_Timeout_When_A_Child_Keeps_The_Output_Open()
+    {
+      if (Unsupported) return;
+
+      // The shell exits immediately, but the backgrounded sleep inherits stdout and keeps the pipe open.
+      var sw = Stopwatch.StartNew();
+      var result = await CommandlineFactory.Create("sh")
+                                           .AddArguments("-c", "sleep 3 & echo started")
+                                           .WithLogger(new StringBuilderCommandlineLogging())
+                                           .WithTimeout(TimeSpan.FromMilliseconds(500))
+                                           .Build()
+                                           .RunAsync();
+
+      Assert.Equal(CommandlineState.Timeout, result.State);
+      Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"took {sw.Elapsed}");
+    }
+
+    private static void AssertAllLines(string output, int expected, string context)
+    {
+      var actual = output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+      Assert.True(actual.Length == expected, $"{context}: expected {expected} lines, got {actual.Length}");
+      Assert.Equal(expected.ToString(), actual[^1].Trim());
+    }
+
+    [Fact]
     public async Task Should_Set_And_Remove_Environment_Variables()
     {
       if (Unsupported) return;

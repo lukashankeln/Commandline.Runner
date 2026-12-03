@@ -71,20 +71,34 @@ namespace Hankeln.Commandline.Runner
       var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
       process.Exited += (_, _) => exited.TrySetResult(true);
 
+      // .NET can raise Exited before the last redirected lines are delivered, so a run only counts as
+      // finished once both streams sent their end-of-stream event (Data == null). Unlike the parameterless
+      // WaitForExit(), awaiting these events honors the timeout, e.g. if a child process keeps the pipe open.
+      var outputDrained = Task.CompletedTask;
       if (Options.WriteLog)
       {
+        var stdOutClosed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var errOutClosed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        outputDrained = Task.WhenAll(stdOutClosed.Task, errOutClosed.Task);
+
         process.OutputDataReceived += (_, e) =>
         {
-          if (!string.IsNullOrEmpty(e.Data))
-            Logger.StdOut(e.Data!.Trim());
+          if (e.Data is null)
+            stdOutClosed.TrySetResult(true);
+          else if (e.Data.Length != 0)
+            Logger.StdOut(e.Data.Trim());
         };
 
         process.ErrorDataReceived += (_, e) =>
         {
-          if (!string.IsNullOrEmpty(e.Data))
-            Logger.ErrOut(e.Data!.Trim());
+          if (e.Data is null)
+            errOutClosed.TrySetResult(true);
+          else if (e.Data.Length != 0)
+            Logger.ErrOut(e.Data.Trim());
         };
       }
+
+      var completedRun = Task.WhenAll(exited.Task, outputDrained);
 
       try
       {
@@ -114,9 +128,8 @@ namespace Hankeln.Commandline.Runner
       if (!Options.WaitForExit)
       {
         var res = new CommandlineResult() { State = CommandlineState.Running };
-        _ = exited.Task.ContinueWith(_ =>
+        _ = completedRun.ContinueWith(_ =>
         {
-          process.WaitForExit(); // drains redirected output
           res.ExitCode = process.ExitCode;
           res.State = CommandlineState.Finished;
           process.Dispose();
@@ -134,8 +147,8 @@ namespace Hankeln.Commandline.Runner
         var stopped = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         using (stop.Token.Register(() => stopped.TrySetResult(true)))
         {
-          var completed = await Task.WhenAny(exited.Task, stopped.Task).ConfigureAwait(false);
-          if (completed != exited.Task)
+          var completed = await Task.WhenAny(completedRun, stopped.Task).ConfigureAwait(false);
+          if (completed != completedRun)
           {
             Kill(process);
             Logger.Message($"[{FileName}] -> killed");
@@ -146,10 +159,6 @@ namespace Hankeln.Commandline.Runner
             };
           }
         }
-
-        // The Exited event can fire before all redirected output was read;
-        // the parameterless WaitForExit waits for both streams to reach EOF.
-        process.WaitForExit();
 
         Logger.Message($"[{FileName}] -> Exitcode: {process.ExitCode}");
         return new CommandlineResult()

@@ -12,3 +12,5 @@ on:
 jobs:
   build:
     uses: kube-the-home/github-actions/.github/workflows/dotnet-build-test.yaml@e1948c0c9a9afef21bca34e054b2871aaa87d142 # v1.6.7
+    with:
+      dotnet_version: 10.0.x

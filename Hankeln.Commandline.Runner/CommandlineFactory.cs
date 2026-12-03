@@ -38,13 +38,40 @@ namespace Hankeln.Commandline.Runner
 
 
     /// <summary>
-    /// Adds a new argument to the list of arguments for the process
+    /// Adds a raw fragment to the command line of the process
     /// </summary>
-    /// <param name="argument">The argument given to the process</param>
+    /// <param name="argument">The fragment given to the process. It is passed as-is, so whitespace splits it
+    /// into multiple arguments and quoting is up to the caller. Use <see cref="AddArguments(string[])"/>
+    /// to pass values verbatim.</param>
     /// <returns>This factory, for fluent use</returns>
     public CommandlineFactory AddArgument(string argument)
     {
       Arguments.Add(argument);
+      return this;
+    }
+
+    /// <summary>
+    /// Adds arguments that reach the process verbatim, one argument each,
+    /// regardless of whitespace, quotes or backslashes they contain
+    /// </summary>
+    /// <param name="arguments">The arguments given to the process</param>
+    /// <returns>This factory, for fluent use</returns>
+    public CommandlineFactory AddArguments(params string[] arguments)
+    {
+      foreach (var argument in arguments)
+        Arguments.Add(ArgumentEscaper.Escape(argument));
+      return this;
+    }
+
+    /// <summary>
+    /// Sets an environment variable for the process, see <seealso cref="CommandlineOptions.Environment"/>
+    /// </summary>
+    /// <param name="name">The name of the variable</param>
+    /// <param name="value">The value of the variable, <![CDATA[null]]> removes it from the inherited environment</param>
+    /// <returns>This factory, for fluent use</returns>
+    public CommandlineFactory WithEnvironmentVariable(string name, string? value)
+    {
+      Options.Environment[name] = value;
       return this;
     }
 

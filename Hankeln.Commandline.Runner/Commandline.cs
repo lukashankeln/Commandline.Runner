@@ -1,5 +1,7 @@
 ﻿using Hankeln.Commandline.Runner.Logging;
+using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using System.Threading;
@@ -48,6 +50,14 @@ namespace Hankeln.Commandline.Runner
       if (Options.WorkingDirectory is not null)
         info.WorkingDirectory = Options.WorkingDirectory.FullName;
 
+      foreach (var variable in Options.Environment)
+      {
+        if (variable.Value is null)
+          info.Environment.Remove(variable.Key);
+        else
+          info.Environment[variable.Key] = variable.Value;
+      }
+
       if (Options.WriteLog)
       {
         info.StandardOutputEncoding = Options.Encoding ?? Encoding.UTF8;
@@ -56,71 +66,116 @@ namespace Hankeln.Commandline.Runner
 
       Logger.Message($"[{FileName}] -> {args}");
 
-      var sw = Stopwatch.StartNew();
-      var process = Process.Start(info);
-
-      if (process is null)
-        return new CommandlineResult()
-        {
-          State = CommandlineState.Faulted,
-          ExitCode = Faulted
-        };
-
-      if (!Options.WaitForExit)
-      {
-        var res = new CommandlineResult() { State = CommandlineState.Running };
-        process.Exited += (object? sender, System.EventArgs e) =>
-        {
-          res.State = CommandlineState.Finished;
-        };
-        return res;
-      }
+      // Subscribe before starting, so a process that exits immediately cannot be missed.
+      var process = new Process { StartInfo = info, EnableRaisingEvents = true };
+      var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+      process.Exited += (_, _) => exited.TrySetResult(true);
 
       if (Options.WriteLog)
       {
-        process.OutputDataReceived += (object sender, DataReceivedEventArgs e) =>
+        process.OutputDataReceived += (_, e) =>
         {
           if (!string.IsNullOrEmpty(e.Data))
-          {
-            Logger.StdOut(e.Data.Trim());
-          }
+            Logger.StdOut(e.Data!.Trim());
         };
 
-        process.ErrorDataReceived += (object sender, DataReceivedEventArgs e) =>
+        process.ErrorDataReceived += (_, e) =>
         {
           if (!string.IsNullOrEmpty(e.Data))
-          {
-            Logger.ErrOut(e.Data.Trim());
-          }
+            Logger.ErrOut(e.Data!.Trim());
         };
+      }
 
+      try
+      {
+        if (!process.Start())
+        {
+          process.Dispose();
+          return new CommandlineResult()
+          {
+            State = CommandlineState.Faulted,
+            ExitCode = Faulted
+          };
+        }
+      }
+      catch
+      {
+        process.Dispose();
+        throw;
+      }
+
+      // Read redirected output in every mode, otherwise a full pipe buffer blocks the child.
+      if (Options.WriteLog)
+      {
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
       }
 
-      while (!process.HasExited)
+      if (!Options.WaitForExit)
       {
-        if (cancellationToken.IsCancellationRequested || (Options.Timeout.HasValue && sw.Elapsed > Options.Timeout))
+        var res = new CommandlineResult() { State = CommandlineState.Running };
+        _ = exited.Task.ContinueWith(_ =>
         {
-          process.Kill();
-          Logger.Message($"[{FileName}] -> killed");
-          return new CommandlineResult()
-          {
-            State = CommandlineState.Timeout,
-            ExitCode = process.ExitCode
-          };
-        }
-
-        await Task.Delay(500);
+          process.WaitForExit(); // drains redirected output
+          res.ExitCode = process.ExitCode;
+          res.State = CommandlineState.Finished;
+          process.Dispose();
+        }, TaskScheduler.Default);
+        return res;
       }
 
-      Logger.Message($"[{FileName}] -> Exitcode: {process.ExitCode}");
-      return new CommandlineResult()
+      using (process)
       {
-        State = CommandlineState.Finished,
-        ExitCode = process.ExitCode
-      };
+        using var timeout = new CancellationTokenSource();
+        if (Options.Timeout is { } limit && limit.TotalMilliseconds <= int.MaxValue)
+          timeout.CancelAfter(limit < TimeSpan.Zero ? TimeSpan.Zero : limit);
 
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        var stopped = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (stop.Token.Register(() => stopped.TrySetResult(true)))
+        {
+          var completed = await Task.WhenAny(exited.Task, stopped.Task).ConfigureAwait(false);
+          if (completed != exited.Task)
+          {
+            Kill(process);
+            Logger.Message($"[{FileName}] -> killed");
+            return new CommandlineResult()
+            {
+              State = CommandlineState.Timeout,
+              ExitCode = process.HasExited ? process.ExitCode : null
+            };
+          }
+        }
+
+        // The Exited event can fire before all redirected output was read;
+        // the parameterless WaitForExit waits for both streams to reach EOF.
+        process.WaitForExit();
+
+        Logger.Message($"[{FileName}] -> Exitcode: {process.ExitCode}");
+        return new CommandlineResult()
+        {
+          State = CommandlineState.Finished,
+          ExitCode = process.ExitCode
+        };
+      }
+    }
+
+    private static void Kill(Process process)
+    {
+      try
+      {
+        if (!process.HasExited)
+          process.Kill();
+        process.WaitForExit(5000);
+      }
+      catch (InvalidOperationException)
+      {
+        // already exited
+      }
+      catch (Win32Exception)
+      {
+        // exiting or access denied, nothing more we can do
+      }
     }
 
     /// <inheritdoc cref="RunAsync(CancellationToken)"/>
@@ -137,7 +192,7 @@ namespace Hankeln.Commandline.Runner
       {
         return await RunInternAsync(cancellationToken);
       }
-      catch (System.Exception e)
+      catch (Exception e)
       {
         if (Options.WriteLog)
           Logger.Message($"[ERR {FileName}] -> {e.Message}");

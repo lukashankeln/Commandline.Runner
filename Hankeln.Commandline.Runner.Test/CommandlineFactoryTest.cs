@@ -17,7 +17,8 @@ namespace Hankeln.Commandline.Runner.Test
                       () => Assert.Null(cmd.Options.Timeout),
                       () => Assert.False(cmd.Options.WaitForExit),
                       () => Assert.False(cmd.Options.WriteLog),
-                      () => Assert.Null(cmd.Options.Encoding));
+                      () => Assert.Null(cmd.Options.Encoding),
+                      () => Assert.Empty(cmd.Options.Environment));
     }
 
     [Fact]
@@ -69,6 +70,44 @@ namespace Hankeln.Commandline.Runner.Test
                       () => Assert.True(cmd.Options.WaitForExit),
                       () => Assert.True(cmd.Options.WriteLog),
                       () => Assert.Null(cmd.Options.Encoding));
+    }
+
+    [Fact]
+    public void Should_Quote_Structured_Arguments()
+    {
+      var cmd = CommandlineFactory.Create("test")
+                                  .AddArgument("--raw fragment")
+                                  .AddArguments("plain", "with space", "")
+                                  .Build();
+
+      Assert.Equal(new[] { "--raw fragment", "plain", "\"with space\"", "\"\"" }, cmd.Arguments);
+    }
+
+    [Fact]
+    public void Should_Set_Environment_Variables()
+    {
+      var cmd = CommandlineFactory.Create("test")
+                                  .WithEnvironmentVariable("FOO", "bar")
+                                  .WithEnvironmentVariable("REMOVED", null)
+                                  .Build();
+
+      Assert.Multiple(() => Assert.Equal(2, cmd.Options.Environment.Count),
+                      () => Assert.Equal("bar", cmd.Options.Environment["FOO"]),
+                      () => Assert.Null(cmd.Options.Environment["REMOVED"]));
+    }
+
+    [Theory]
+    [InlineData("plain", "plain")]
+    [InlineData("", "\"\"")]
+    [InlineData("with space", "\"with space\"")]
+    [InlineData("tab\there", "\"tab\there\"")]
+    [InlineData("quote\"inside", "\"quote\\\"inside\"")]
+    [InlineData("back\\slash", "back\\slash")]
+    [InlineData("trailing\\ space\\", "\"trailing\\ space\\\\\"")]
+    [InlineData("back\\\"quote", "\"back\\\\\\\"quote\"")]
+    public void Should_Escape_Argument(string argument, string expected)
+    {
+      Assert.Equal(expected, ArgumentEscaper.Escape(argument));
     }
   }
 }

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
@@ -20,7 +21,6 @@ namespace Hankeln.Commandline.Runner
     /// <summary>
     /// If set and <seealso cref="WaitForExit"/> is set the started Process is killed after specified time
     /// </summary>
-    /// <remarks>Only exact to 500ms</remarks>
     public TimeSpan? Timeout { get; set; }
 
     /// <summary>
@@ -32,5 +32,12 @@ namespace Hankeln.Commandline.Runner
     /// The Working-Directory to be set for the Process
     /// </summary>
     public DirectoryInfo? WorkingDirectory { get; set; }
+
+    /// <summary>
+    /// Environment variables to set for the Process, on top of the inherited environment.
+    /// A <![CDATA[null]]> value removes the variable from the inherited environment.
+    /// </summary>
+    /// <remarks>Values are never logged, so this is safe for secrets.</remarks>
+    public IDictionary<string, string?> Environment { get; } = new Dictionary<string, string?>();
   }
 }

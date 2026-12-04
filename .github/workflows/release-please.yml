@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   release-please:
-    uses: kube-the-home/github-actions/.github/workflows/release-please.yaml@cc715d5c26c3498c970eb730b01344aa61c5152d # v1.3.4
+    uses: kube-the-home/github-actions/.github/workflows/release-please.yaml@e1948c0c9a9afef21bca34e054b2871aaa87d142 # v1.6.7
     secrets:
       APP_ID: ${{ secrets.RELEASE_APP_ID }}
       APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PEM }}
